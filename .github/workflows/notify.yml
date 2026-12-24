@@ -2,7 +2,7 @@ name: Epic Games Free Games Notifier
 
 on:
   schedule:
-    # Run every 6 hours (at minute 0)
+    # Run at 17:05 and 17:40
     - cron: "5 16 * * *"
     - cron: "30 16 * * *"
   workflow_dispatch: # Allow manual trigger from the GitHub UI
