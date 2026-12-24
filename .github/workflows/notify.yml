@@ -16,6 +16,17 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # Diagnose GitHub Actions scheduling
+      - name: Diagnose scheduler
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CRON_EXPRESSION: ${{ github.event.schedule }}
+        run: |
+          echo "Event: $EVENT_NAME"
+          echo "Triggered cron: $CRON_EXPRESSION"
+          echo "Execution UTC: $(date -u '+%Y-%m-%d %H:%M:%S')"
+          echo "Execution Madrid: $(TZ=Europe/Madrid date '+%Y-%m-%d %H:%M:%S')"
+
       # 1. Check out the repository (including last_games.json)
       - name: Checkout repository
         uses: actions/checkout@v4
