@@ -172,27 +172,20 @@ def build_notification_message(games: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def send_telegram_message(text: str) -> bool:
+def send_telegram_message(text: str, retries: int = 4) -> bool:
     """
-    Send a message via the Telegram Bot API.
-
-    Args:
-        text: The message text (supports MarkdownV2).
-
-    Returns:
-        True if the message was sent successfully, False otherwise.
+    Send a Telegram message with retries.
+    Return True only when Telegram confirms success.
     """
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
 
     if not bot_token or not chat_id:
-        logger.error(
-            "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not set. "
-            "Add them as GitHub Secrets (or environment variables for local runs)."
-        )
+        logger.error("Missing Telegram credentials.")
         return False
 
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+
     payload = {
         "chat_id": chat_id,
         "text": text,
@@ -200,15 +193,52 @@ def send_telegram_message(text: str) -> bool:
         "disable_web_page_preview": False,
     }
 
-    try:
-        response = requests.post(url, json=payload, timeout=10)
-        response.raise_for_status()
-        logger.info("Telegram notification sent successfully.")
-        return True
-    except requests.exceptions.RequestException as exc:
-        logger.error(f"Failed to send Telegram message: {exc}")
-        return False
+    delays = [5, 15, 30]
 
+    for attempt in range(1, retries + 1):
+        try:
+            logger.info(
+                f"Sending Telegram notification "
+                f"(attempt {attempt}/{retries})..."
+            )
+
+            response = requests.post(
+                url,
+                json=payload,
+                timeout=20,
+            )
+
+            response.raise_for_status()
+
+            result = response.json()
+
+            if result.get("ok") is True:
+                logger.info(
+                    "Telegram confirmed successful delivery."
+                )
+                return True
+
+            logger.error(
+                f"Telegram rejected the message: {result}"
+            )
+
+            # Do not retry API-level rejection without diagnosis.
+            return False
+
+        except (requests.exceptions.RequestException, ValueError) as exc:
+            logger.warning(
+                f"Telegram request failed: {exc}"
+            )
+
+            if attempt < retries:
+                wait = delays[min(attempt - 1, len(delays) - 1)]
+                logger.info(f"Retrying in {wait} seconds...")
+                time.sleep(wait)
+
+    logger.error(
+        "Telegram notification failed after all retries."
+    )
+    return False
 
 def save_current_games(games: list[dict]) -> bool:
     """
@@ -231,37 +261,62 @@ def save_current_games(games: list[dict]) -> bool:
 
 
 def main() -> None:
-    """
-    Main entry point: orchestrates the fetch → compare → notify → save pipeline.
-    """
     logger.info("=== Epic Games Free Games Notifier starting ===")
 
-    # 1. Fetch current free games from the API
+    # 1. Fetch promotions
     raw_data = fetch_free_games()
+
     if raw_data is None:
-        logger.error("Aborting: could not retrieve data from the Epic Games API.")
+        logger.error("Could not retrieve Epic Games data.")
         sys.exit(1)
 
-    # 2. Extract only currently free games
+    # 2. Validate API structure
+    try:
+        elements = raw_data["data"]["Catalog"]["searchStore"]["elements"]
+
+        if not isinstance(elements, list):
+            raise ValueError("Invalid elements structure")
+
+    except (KeyError, TypeError, ValueError):
+        logger.error("Invalid Epic Games API response.")
+        sys.exit(1)
+
+    # 3. Extract current games
     current_games = extract_current_games(raw_data)
 
-    # 3. Load the previously saved games
+    # 4. Load previous games
     previous_games = load_previous_games()
 
-    # 4. Check if anything changed
+    # 5. Compare
     if not games_changed(current_games, previous_games):
-        logger.info("Nothing to do. Exiting.")
+        logger.info("No changes detected.")
         return
 
-    # 5. Send Telegram notification
-    message = build_notification_message(current_games)
-    send_telegram_message(message)
+    # 6. Notify only when new games appear
+    previous_titles = {g["title"] for g in previous_games}
 
-    # 6. Persist updated list (only on successful fetch)
-    save_current_games(current_games)
+    new_games = [
+        game for game in current_games
+        if game["title"] not in previous_titles
+    ]
+
+    if new_games:
+        message = build_notification_message(new_games)
+
+        success = send_telegram_message(message)
+
+        if not success:
+            logger.error(
+                "Notification failed. Previous state preserved."
+            )
+            sys.exit(1)
+
+    # 7. Save state only after successful notification
+    if not save_current_games(current_games):
+        logger.error("Could not persist game state.")
+        sys.exit(1)
 
     logger.info("=== Run complete ===")
-
 
 if __name__ == "__main__":
     main()
